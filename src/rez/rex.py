@@ -198,6 +198,7 @@ class ActionManager(object):
         self.environ = {}
         self.formatter = formatter or str
         self.actions = []
+        self.observer = None  # opt-in `EnvTraceObserver`
 
         self._env_sep_map = env_sep_map if env_sep_map is not None \
             else config.env_var_separators
@@ -268,7 +269,47 @@ class ActionManager(object):
     def get_output(self, style=OutputStyle.file):
         return self.interpreter.get_output(style=style)
 
+    # -- Tracing (only reached when an observer is set)
+
+    def _trace_state(self, expanded_key):
+        from rez.utils.env_trace import state_dict
+
+        if expanded_key in self.environ:
+            value = self.environ[expanded_key]
+            return state_dict("empty" if value == "" else "local", value)
+        if expanded_key in self.parent_environ:
+            return state_dict("inherited", self.parent_environ[expanded_key])
+        return state_dict("missing")
+
+    def _trace_env(self, op, expanded_key, value, before, effective=None,
+                   reason=None):
+        """Record a change. `value` is None or (unexpanded, expanded)."""
+        effective = effective or {"setenv": "set", "unsetenv": "unset",
+                                  "resetenv": "reset"}.get(op)
+        if reason is None:
+            was = before["state"]
+            if effective in ("set", "reset"):
+                reason = {"local": "overwrites_local", "empty": "overwrites_local",
+                          "inherited": "overwrites_inherited"}.get(was)
+            elif effective == "unset":
+                reason = {"local": "unset_local", "empty": "unset_local",
+                          "inherited": "unset_inherited",
+                          "missing": "unset_missing"}[was]
+
+        after = self._trace_state(expanded_key)
+        if expanded_key not in self.environ:
+            # output environ (get_environ semantics) never holds parent values
+            from rez.utils.env_trace import state_dict
+            after = state_dict("missing")
+
+        unexpanded, expanded = value if value else (None, None)
+        self.observer.record_env(
+            op, expanded_key, unexpanded, expanded, self._env_sep(expanded_key),
+            before, after, effective_op=effective, reason=reason)
+
     # -- Commands
+
+    # Note: the `if self.observer` checks below add no work when tracing is off.
 
     def undefined(self, key):
         _, expanded_key = self._key(key)
@@ -298,9 +339,15 @@ class ActionManager(object):
         unexpanded_key, expanded_key = self._key(key)
         unexpanded_value, expanded_value = self._value(value)
 
+        before = self._trace_state(expanded_key) if self.observer else None
+
         # TODO: check if value has already been set by another package
         self.actions.append(Setenv(unexpanded_key, unexpanded_value))
         self.environ[expanded_key] = str(expanded_value)
+
+        if before is not None:
+            self._trace_env("setenv", expanded_key,
+                            (unexpanded_value, expanded_value), before)
 
         if self.interpreter.expand_env_vars:
             key, value = expanded_key, expanded_value
@@ -310,10 +357,13 @@ class ActionManager(object):
 
     def unsetenv(self, key):
         unexpanded_key, expanded_key = self._key(key)
+        before = self._trace_state(expanded_key) if self.observer else None
         self.actions.append(Unsetenv(unexpanded_key))
 
         if expanded_key in self.environ:
             del self.environ[expanded_key]
+        if before is not None:
+            self._trace_env("unsetenv", expanded_key, None, before)
         if self.interpreter.expand_env_vars:
             key = expanded_key
         else:
@@ -323,10 +373,14 @@ class ActionManager(object):
     def resetenv(self, key, value, friends=None):
         unexpanded_key, expanded_key = self._key(key)
         unexpanded_value, expanded_value = self._value(value)
+        before = self._trace_state(expanded_key) if self.observer else None
 
         action = Resetenv(unexpanded_key, unexpanded_value, friends)
         self.actions.append(action)
         self.environ[expanded_key] = str(expanded_value)
+        if before is not None:
+            self._trace_env("resetenv", expanded_key,
+                            (unexpanded_value, expanded_value), before)
 
         if self.interpreter.expand_env_vars:
             key, value = expanded_key, expanded_value
@@ -337,10 +391,15 @@ class ActionManager(object):
     def _pendenv(self, key, value, action, interpfunc, addfunc):
         unexpanded_key, expanded_key = self._key(key)
         unexpanded_value, expanded_value = self._value(value)
-
+        before = self._trace_state(expanded_key) if self.observer else None
+        trace_reason = None
+        trace_effective = None
         # expose env-vars from parent env if explicitly told to do so
         if (expanded_key not in self.environ) and \
                 ((self.parent_variables is True) or (expanded_key in self.parent_variables)):
+            if before is not None:
+                trace_reason = ("parent_inherited" if before["state"] == "inherited"
+                                else "parent_variable_missing")
             self.environ[expanded_key] = self.parent_environ.get(expanded_key, '')
             if self.interpreter.expand_env_vars:
                 key_ = expanded_key
@@ -368,6 +427,16 @@ class ActionManager(object):
             unexpanded_values = unexpanded_value
             expanded_values = expanded_value
             interpfunc = None
+            if before is not None:
+                trace_effective = "set"
+                trace_reason = ("parent_discarded" if before["state"] == "inherited"
+                                else "first_reference_set")
+
+        if before is not None:
+            self._trace_env(
+                "prependenv" if action is Prependenv else "appendenv",
+                expanded_key, (unexpanded_value, expanded_value), before,
+                effective=trace_effective, reason=trace_reason)
 
         applied = False
         if interpfunc:
@@ -419,6 +488,8 @@ class ActionManager(object):
     def command(self, value):
         # Note: Value is deliberately not formatted in commands
         self.actions.append(Command(value))
+        if self.observer:
+            self.observer.record_marker("command", value)
         self.interpreter.command(value)
 
     def comment(self, value):
@@ -429,6 +500,8 @@ class ActionManager(object):
     def source(self, value):
         value = str(self._format(value))
         self.actions.append(Source(value))
+        if self.observer:
+            self.observer.record_marker("source", value)
         self.interpreter.source(value)
 
     def shebang(self):

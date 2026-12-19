@@ -109,3 +109,58 @@ example, without actually being within it:
    eek-2.6   /packages/inhouse/eek/2.6
    foo-1.2   /packages/inhouse/foo/1.2
    bah-4     /packages/inhouse/bah/4
+
+Tracing environment variables
+-----------------------------
+
+``rez-context --trace-env`` reports which package changed which environment
+variable, and when (phase, package variant, requested vs. effective operation,
+and the resulting value). For example:
+
+.. code-block:: console
+
+   $ rez-context --trace-env test.rxt                         # overview
+   $ rez-context --trace-env --var PYTHONPATH test.rxt        # one variable, in detail
+   $ rez-context --trace-env --package foo --no-env test.rxt  # one package, empty parent env
+   $ rez-context --trace-env --trace-format html -o trace.html test.rxt
+
+Options: ``--var NAME`` (repeatable), ``--package PKG`` (package name or variant,
+eg ``foo`` or ``foo-1.0``), ``--trace-format text|json|html`` (``--format`` also
+accepts these together with ``--trace-env``), ``-o/--output FILE``,
+``--redact PATTERN`` (repeatable) and ``--show-setup``.
+
+The report is a re-interpretation of the context (the same one used to compute
+its environ), not a capture of the shell it was originally created in; use
+``--no-env`` to interpret it in an empty parent environment. Event numbers are
+stable, so filtered output leaves visible gaps (``... N events omitted ...``).
+Routine ``REZ_*`` setup events are hidden from the overview unless
+``--show-setup`` is given, but all of them are shown for a requested variable.
+Opaque ``command()`` and ``source()`` calls are listed as ``[opaque]`` since
+their effect cannot be traced.
+
+The HTML report is a single self-contained file (no external resources) with a
+final **Variables** summary, an **Actions by variable** section and the
+chronological **Timeline**. *Actions by variable* groups the visible writes of
+each variable (set, reset, prepend, append, unset, with the requested and
+effective operation, phase, package or rez origin, and the value written) in
+sequence order, in collapsible alphabetical groups with a quick search; each
+sequence number links to the full timeline event. Variables that end unset are
+flagged, and opaque ``command()``/``source()`` calls stay on the timeline only.
+The section is built from the same filtered and redacted report data as the
+rest of the output. Without JavaScript all sections remain readable; only
+searching and expand/collapse need it.
+
+Values of variables whose names match ``*TOKEN*``, ``*SECRET*``, ``*PASSWORD*``,
+``*PASSWD*``, ``*KEY*``, ``*CREDENTIAL*`` or ``*AUTH*`` (plus any ``--redact``
+patterns) are replaced with ``<redacted>`` in all output formats. Redaction is
+computed over the whole trace before any filtering. Variables built from a
+sensitive variable (``$NAME``, ``${NAME}``, ``%NAME%`` or ``env.NAME`` in the
+operand) are redacted until they are set again from clean input or unset, and
+known secret values of four or more characters are also redacted wherever they
+appear in other values and in ``command()``/``source()`` operands.
+
+.. warning::
+   Redaction is heuristic. It cannot detect secrets that are transformed, split
+   or computed by package code, secrets stored in variables with innocuous
+   names, short secrets, or values produced by shell commands. Treat reports
+   as potentially sensitive and review them before sharing.

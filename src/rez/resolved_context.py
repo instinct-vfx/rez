@@ -1127,6 +1127,50 @@ class ResolvedContext(object):
         self._execute(executor)
         return executor.get_output()
 
+    @staticmethod
+    def _make_trace_origin(executor):
+        """Return a function attributing subsequent Rex actions (a no-op when
+        no `EnvTraceObserver` is attached)."""
+        observer = executor.manager.observer
+        if observer is None:
+            return lambda *args: None
+
+        def _set(origin, phase, pkg=None):
+            info = None
+            if pkg is not None:
+                info = {"name": pkg.name,
+                        "variant": pkg.qualified_name,
+                        "variant_index": getattr(pkg, "index", None),
+                        "uri": pkg.uri}
+            observer.set_origin(origin, phase, info)
+
+        return _set
+
+    @_on_success
+    def get_environ_trace(self, parent_environ=None):
+        """Trace which package changed which environment variable, and when.
+
+        This is a passive re-interpretation of this context, with the same
+        semantics as `get_environ`; it is not a capture of any live shell.
+
+        Args:
+            parent_environ: Environment to interpret the context within,
+                defaults to os.environ if None.
+
+        Returns:
+            `rez.utils.env_trace.EnvTrace`
+        """
+        from rez.utils.env_trace import EnvTraceObserver
+
+        interp = Python(target_environ={}, passive=True)
+        executor = self._create_executor(interp, parent_environ)
+        observer = EnvTraceObserver(
+            parent_environment="current" if parent_environ is None else
+            ("empty" if not parent_environ else "custom"))
+        executor.manager.observer = observer
+        self._execute(executor)
+        return observer.trace
+
     @_on_success
     def get_key(self, key, request_only=False):
         """Get a data key value for each resolved package.
@@ -1993,6 +2037,8 @@ class ResolvedContext(object):
         )
 
         header_comment(executor, "system setup")
+        trace_origin = self._make_trace_origin(executor)
+        trace_origin("rez_setup", "system setup")
 
         executor.setenv("REZ_USED", normalized(self.rez_path))
         executor.setenv("REZ_USED_VERSION", self.rez_version)
@@ -2068,6 +2114,7 @@ class ResolvedContext(object):
         # set basic package variables and create per-package bindings
         for pkg in resolved_pkgs:
             minor_header_comment(executor, "variables for package %s" % pkg.qualified_name)
+            trace_origin("package_metadata", "package variables", pkg)
             prefix = "REZ_" + pkg.name.upper().replace('.', '_')
 
             executor.setenv(prefix + "_VERSION", str(pkg.version))
@@ -2102,6 +2149,7 @@ class ResolvedContext(object):
 
                 minor_header_comment(executor, "%s from package %s" % (attr, pkg.qualified_name))
                 variant_binding = variant_bindings[pkg.name]
+                trace_origin("package_commands", attr, pkg)
 
                 executor.bind('this', variant_binding)
                 executor.bind("version", VersionBinding(pkg.version))
@@ -2137,6 +2185,7 @@ class ResolvedContext(object):
         # for eph '.foo-1.2' for eg, $REZ_EPH_FOO_REQUEST="1.2"
         if ephemerals:
             header_comment(executor, "ephemeral variables")
+            trace_origin("ephemeral", "ephemeral variables")
 
             for eph_req in ephemerals:
                 uname = eph_req.name[1:].upper().replace('.', '_')
@@ -2146,14 +2195,17 @@ class ResolvedContext(object):
         header_comment(executor, "post system setup")
 
         # append suite paths based on suite visibility setting
+        trace_origin("suite_paths", "post system setup")
         self._append_suite_paths(executor)
 
         # append system paths
         if self.append_sys_path:
+            trace_origin("system_paths", "post system setup")
             executor.append_system_paths()
 
         # add rez path so that rez commandline tools are still available within
         # the resolved environment
+        trace_origin("rez_path", "post system setup")
         mode = RezToolsVisibility[config.rez_tools_visibility]
         if mode == RezToolsVisibility.append:
             executor.append_rez_path()
