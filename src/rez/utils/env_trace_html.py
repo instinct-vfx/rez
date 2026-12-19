@@ -137,6 +137,8 @@ def _event_badges(ev):
         badges.append(("FIRST REFERENCE (ACTS AS SET)", "neutral"))
     if reason == "parent_inherited":
         badges.append(("PARENT INHERITED", "neutral"))
+    if reason == "parent_variable_missing":
+        badges.append(("PARENT VARIABLE MISSING (TREATED AS EMPTY)", "neutral"))
     if eff == "unset":
         badges.append(("UNSET", "bad"))
     elif eff == "reset":
@@ -298,6 +300,7 @@ def _render_header(report):
     parent_txt = {
         "empty": "empty (no parent environment)",
         "current": "current (parent values may be inherited)",
+        "custom": "custom (explicitly supplied parent environment)",
     }.get(parent, parent or "unknown")
 
     rows = [

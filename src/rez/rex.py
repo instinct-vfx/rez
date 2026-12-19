@@ -397,7 +397,9 @@ class ActionManager(object):
         # expose env-vars from parent env if explicitly told to do so
         if (expanded_key not in self.environ) and \
                 ((self.parent_variables is True) or (expanded_key in self.parent_variables)):
-            trace_reason = "parent_inherited"
+            if before is not None:
+                trace_reason = ("parent_inherited" if before["state"] == "inherited"
+                                else "parent_variable_missing")
             self.environ[expanded_key] = self.parent_environ.get(expanded_key, '')
             if self.interpreter.expand_env_vars:
                 key_ = expanded_key

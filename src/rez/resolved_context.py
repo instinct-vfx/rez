@@ -2151,6 +2151,7 @@ class ResolvedContext(object):
                 variant_binding = variant_bindings[pkg.name]
                 trace_origin("package_commands", attr, pkg)
 
+                executor.bind('this', variant_binding)
                 executor.bind("version", VersionBinding(pkg.version))
                 executor.bind('root', variant_binding.root)
                 executor.bind('base', normalized(pkg.base))

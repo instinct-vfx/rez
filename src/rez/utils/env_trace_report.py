@@ -27,10 +27,20 @@ SETUP_ORIGINS = ("rez_setup", "package_metadata")
 
 _MARKER_SECRET_RE = re.compile(r"(?i)(token|secret|password|passwd|credential|apikey|api_key)=?")
 
+# References to other variables inside a formatted operand: $NAME, ${NAME},
+# %NAME%, env.NAME. Heuristic, see "Limits" in `build_report`.
+_REF_RE = re.compile(
+    r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%|\benv\.([A-Za-z_][A-Za-z0-9_]*)")
+
+# Known secret values shorter than this are not searched for inside other values
+# (they would redact unrelated text).
+_MIN_SECRET_LEN = 4
+
 REASON_TEXT = {
     "first_reference_set": "first reference: %(op)s acts as set",
     "parent_discarded": "%(requested)s became set, parent value discarded",
     "parent_inherited": "parent value was inherited before this change",
+    "parent_variable_missing": "parent variable absent from the parent environment; treated as empty",
     "overwrites_local": "overwrites earlier value",
     "overwrites_inherited": "overwrites parent value (parent discarded)",
     "unset_local": "unset (removed value set earlier)",
@@ -58,41 +68,127 @@ def _package_matches(event, package):
     return package in (pkg.get("name"), pkg.get("variant"))
 
 
-def _redact_event(event, is_sensitive):
-    """Redact in place; returns the number of redacted values."""
-    count = 0
-    if event.get("kind") == "marker":
-        operand = event.get("operand")
-        if operand and _MARKER_SECRET_RE.search(operand.get("formatted") or ""):
-            for key in ("formatted", "expanded"):
-                if operand.get(key) is not None:
-                    operand[key] = REDACTED
-                    count += 1
-            event["redacted"] = True
-        return count
+def _refs(text):
+    names = set()
+    for m in _REF_RE.finditer(text or ""):
+        names.add(next(g for g in m.groups() if g))
+    return names
 
-    if not is_sensitive(event.get("variable") or ""):
-        return count
 
-    operand = event.get("operand")
-    if operand:
-        for key in ("formatted", "expanded"):
-            if operand.get(key) is not None:
-                operand[key] = REDACTED
+def _redact_events(events, is_sensitive):
+    """Redact all events in place, in execution order, before any filtering.
+
+    Besides variables sensitive by name, redaction follows derived values:
+
+    - a variable set/prepended/appended from an operand that references a
+      sensitive (or already derived) variable becomes *derived*; all its
+      before/after/final values are redacted until it is set again from clean
+      input or unset, and the expanded operand of that event is redacted;
+    - values seen for sensitive variables (including inherited parent values)
+      are also searched for, as substrings, in every other value and in opaque
+      command()/source() operands.
+
+    Returns the number of redacted values per event.
+    """
+    secrets = set()
+    for ev in events:
+        if ev["kind"] == "env" and is_sensitive(ev["variable"] or ""):
+            for src in (ev.get("operand") or {}).get("expanded"), \
+                    (ev.get("before") or {}).get("value"), \
+                    (ev.get("after") or {}).get("value"):
+                if src and len(src) >= _MIN_SECRET_LEN:
+                    secrets.add(src)
+    # longest first so overlapping secrets redact fully
+    secrets = sorted(secrets, key=len, reverse=True)
+
+    def scrub(text):
+        if not text:
+            return text, 0
+        n = 0
+        for s in secrets:
+            if s in text:
+                text = text.replace(s, REDACTED)
+                n += 1
+        return text, n
+
+    derived = set()
+    counts = []
+    for ev in events:
+        count = 0
+        operand = ev.get("operand")
+
+        if ev["kind"] == "marker":
+            text = operand.get("formatted") or ""
+            text, n = scrub(text)
+            if _MARKER_SECRET_RE.search(text):
+                text, n = REDACTED, n + 1
+            if n:
+                operand["formatted"] = operand["expanded"] = text
+                ev["redacted"] = True
+            counts.append(n)
+            continue
+
+        name = ev["variable"] or ""
+        sensitive = is_sensitive(name)
+        op = ev["requested_op"]
+        before_derived = name in derived
+        tainted_operand = False
+        if operand is not None and not sensitive:
+            refs = _refs(operand.get("formatted"))
+            tainted_operand = any(is_sensitive(r) or r in derived for r in refs)
+
+        if sensitive:
+            after_derived = True
+        elif op == "unsetenv":
+            after_derived = False
+        elif op in ("setenv", "resetenv"):
+            after_derived = tainted_operand
+        else:
+            after_derived = before_derived or tainted_operand
+        if after_derived and not sensitive:
+            derived.add(name)
+        else:
+            derived.discard(name)
+
+        def hide(container, key, whole):
+            nonlocal count
+            if not container or container.get(key) is None:
+                return
+            value = container[key]
+            if whole:
+                container[key] = REDACTED
                 count += 1
-    for side in ("before", "after"):
-        state = event.get(side)
-        if state and state.get("value") is not None:
-            state["value"] = REDACTED
-            count += 1
-    if count:
-        event["redacted"] = True
-    return count
+            else:
+                new, n = scrub(value)
+                if n:
+                    container[key] = new
+                    count += 1
+
+        for key in ("formatted", "expanded"):
+            # the formatted operand only holds references, never expanded values
+            hide(operand, key, sensitive or (tainted_operand and key == "expanded"))
+        hide(ev.get("before"), "value", sensitive or before_derived)
+        hide(ev.get("after"), "value", sensitive or after_derived)
+        if count:
+            ev["redacted"] = True
+        counts.append(count)
+    return counts
 
 
 def build_report(trace, variables=None, package=None, redact_patterns=None,
                  show_setup=False, context_file=None, title=None):
     """Build the filtered and redacted report dict from a trace.
+
+    Redaction is computed over the whole trace *before* filtering, so a filtered
+    view of a derived variable cannot expose a sensitive value.
+
+    Limits: redaction is heuristic. It matches variable *names* against
+    patterns, follows references (``$X``, ``${X}``, ``%X%``, ``env.X``) in
+    operands, and searches for known secret values (4+ characters) inside other
+    values. It cannot detect secrets that are transformed, split, or computed
+    by package code, secrets in variables with innocuous names, or secrets
+    inside command()/source() operands that are not recognisable. Treat reports
+    as potentially sensitive.
 
     Args:
         trace (EnvTrace): Trace to report on.
@@ -118,6 +214,10 @@ def build_report(trace, variables=None, package=None, redact_patterns=None,
 
     all_events = [copy.deepcopy(e.to_dict()) for e in trace.events]
     total = len(all_events)
+    for ev in all_events:
+        ev["redacted"] = False
+    event_counts = _redact_events(all_events, is_sensitive)
+    counts_by_seq = {ev["seq"]: n for ev, n in zip(all_events, event_counts)}
 
     kept = []
     gaps = []  # (index, reason)
@@ -154,12 +254,9 @@ def build_report(trace, variables=None, package=None, redact_patterns=None,
     for gap in omitted:
         gap["reason"] = ", ".join(gap.pop("reasons"))
 
-    redaction_count = 0
-    for ev in kept:
-        ev["redacted"] = False
-        redaction_count += _redact_event(ev, is_sensitive)
+    redaction_count = sum(counts_by_seq[ev["seq"]] for ev in kept)
 
-    # variables: final value comes from the whole trace, not the filtered one
+    # variables: final value comes from the whole (already redacted) trace
     last_by_var = {}
     for ev in all_events:
         if ev["kind"] == "env" and ev["variable"]:
@@ -173,8 +270,7 @@ def build_report(trace, variables=None, package=None, redact_patterns=None,
         if name not in var_infos:
             last = last_by_var[name]
             final = dict(last["after"]) if last.get("after") else {"state": "missing", "value": None}
-            if is_sensitive(name) and final.get("value") is not None:
-                final["value"] = REDACTED
+            if REDACTED in (final.get("value") or ""):
                 redaction_count += 1
             var_infos[name] = {"name": name, "separator": ev.get("separator"),
                                "event_count": 0, "final": final}
@@ -192,6 +288,7 @@ def build_report(trace, variables=None, package=None, redact_patterns=None,
         "(same interpretation as ResolvedContext.get_environ), not a capture "
         "of the original shell.",
         ("The parent environment is empty (--no-env)." if parent == "empty"
+         else "A custom parent environment was supplied." if parent == "custom"
          else "The parent environment is the current environment."),
     ]
     if wanted:

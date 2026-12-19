@@ -37,6 +37,82 @@ def _secret_trace():
     return ob.trace
 
 
+class TestRedactionDerived(TestBase):
+    def _build(self, **kw):
+        ob = EnvTraceObserver(parent_environment="empty")
+        foo = {"name": "foo", "variant": "foo-1.0", "variant_index": 0, "uri": "x"}
+        ob.set_origin("package_commands", "commands", foo)
+        L = state_dict
+        ob.record_env("setenv", "MY_SECRET", "s3cr3tvalue", "s3cr3tvalue", ":",
+                      L("missing"), L("local", "s3cr3tvalue"))
+        ob.record_env("setenv", "URL", "http://${MY_SECRET}@host", "http://s3cr3tvalue@host",
+                      ":", L("missing"), L("local", "http://s3cr3tvalue@host"))
+        ob.record_env("appendenv", "URL", "/x", "/x", ":",
+                      L("local", "http://s3cr3tvalue@host"),
+                      L("local", "http://s3cr3tvalue@host:/x"))
+        ob.record_env("setenv", "OTHER", "plain s3cr3tvalue here", "plain s3cr3tvalue here",
+                      ":", L("missing"), L("local", "plain s3cr3tvalue here"))
+        ob.record_env("setenv", "URL", "clean", "clean", ":",
+                      L("local", "x"), L("local", "clean"))
+        ob.record_marker("command", "run --auth s3cr3tvalue")
+        return build_report(ob.trace, **kw)
+
+    def _dump(self, report):
+        return json.dumps(report) + format_text(report)
+
+    def test_derived_values_redacted(self):
+        report = self._build()
+        self.assertNotIn("s3cr3tvalue", self._dump(report))
+        url = [e for e in report["events"] if e["variable"] == "URL"]
+        self.assertEqual(url[0]["after"]["value"], REDACTED)
+        self.assertEqual(url[0]["operand"]["expanded"], REDACTED)
+        self.assertEqual(url[1]["after"]["value"], REDACTED)
+        # overwritten with clean input clears derivation
+        self.assertEqual(url[2]["after"]["value"], "clean")
+        self.assertEqual(url[2]["before"]["value"], REDACTED)
+
+    def test_filtered_view_still_redacted(self):
+        for kw in ({"variables": ["URL"]}, {"variables": ["OTHER"]},
+                   {"package": "foo"}):
+            report = self._build(**kw)
+            self.assertNotIn("s3cr3tvalue", self._dump(report))
+        report = self._build(variables=["OTHER"])
+        self.assertIn("redacted", report["events"][0]["after"]["value"])
+        self.assertEqual(report["variables"][0]["final"]["value"],
+                         "plain <redacted> here")
+
+    def test_final_value_redacted(self):
+        report = self._build(variables=["MY_SECRET"])
+        self.assertEqual(report["variables"][0]["final"]["value"], REDACTED)
+
+    def test_marker_operand_redacted(self):
+        report = self._build()
+        marker = [e for e in report["events"] if e["kind"] == "marker"][0]
+        self.assertNotIn("s3cr3tvalue", marker["operand"]["formatted"])
+
+    def test_inherited_parent_secret(self):
+        ob = EnvTraceObserver(parent_environment="current")
+        L = state_dict
+        ob.record_env("setenv", "API_TOKEN", "x", "x", ":",
+                      L("inherited", "tok-parent-1"), L("local", "x"))
+        ob.record_env("setenv", "NOTE", "has tok-parent-1", "has tok-parent-1", ":",
+                      L("missing"), L("local", "has tok-parent-1"))
+        report = build_report(ob.trace, variables=["NOTE"])
+        self.assertNotIn("tok-parent-1", json.dumps(report))
+
+
+class TestParentLabels(TestBase):
+    def test_labels(self):
+        for label, text in (("empty", "empty"), ("custom", "custom"),
+                            ("current", "current environment")):
+            ob = EnvTraceObserver(parent_environment=label)
+            report = build_report(ob.trace)
+            self.assertIn(text, " ".join(report["meta"]["notes"]))
+        self.assertNotIn("current environment", " ".join(
+            build_report(EnvTraceObserver(parent_environment="custom").trace)
+            ["meta"]["notes"]))
+
+
 class TestEnvTraceReport(TestBase):
     def test_default_hides_setup_and_keeps_seq(self):
         report = build_report(example_trace())

@@ -140,4 +140,15 @@ their effect cannot be traced.
 
 Values of variables whose names match ``*TOKEN*``, ``*SECRET*``, ``*PASSWORD*``,
 ``*PASSWD*``, ``*KEY*``, ``*CREDENTIAL*`` or ``*AUTH*`` (plus any ``--redact``
-patterns) are replaced with ``<redacted>`` in all output formats.
+patterns) are replaced with ``<redacted>`` in all output formats. Redaction is
+computed over the whole trace before any filtering. Variables built from a
+sensitive variable (``$NAME``, ``${NAME}``, ``%NAME%`` or ``env.NAME`` in the
+operand) are redacted until they are set again from clean input or unset, and
+known secret values of four or more characters are also redacted wherever they
+appear in other values and in ``command()``/``source()`` operands.
+
+.. warning::
+   Redaction is heuristic. It cannot detect secrets that are transformed, split
+   or computed by package code, secrets stored in variables with innocuous
+   names, short secrets, or values produced by shell commands. Treat reports
+   as potentially sensitive and review them before sharing.

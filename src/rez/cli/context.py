@@ -168,7 +168,11 @@ def _trace_env(opts, rc, rxt_file, parent_env):
         with open(opts.trace_output, "w", encoding="utf-8", newline="") as f:
             f.write(out)
     else:
-        print(out)
+        try:
+            print(out)
+        except UnicodeEncodeError:
+            enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+            print(out.encode(enc, "backslashreplace").decode(enc))
 
 
 def command(opts, parser, extra_arg_groups=None):

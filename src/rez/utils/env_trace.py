@@ -47,7 +47,7 @@ renderers must not look at anything else::
 
     schema    "rez-env-trace-report/1"
     meta      {title, source_label, context_file|None, parent_environment
-               ("empty"|"current"), filters: {variables, package}, redaction:
+               ("empty"|"current"|"custom"), filters: {variables, package}, redaction:
                {patterns: [...], count: int}, notes: [str]}
     summary   {total_events, shown_events, omitted_events, opaque_events,
                variables_changed, phases: [str]}
@@ -85,6 +85,7 @@ REASONS = (
     "first_reference_set",     # first prepend/append on an untouched variable acts as set
     "parent_discarded",        # ...and an existing parent value was discarded by it
     "parent_inherited",        # parent value was exposed (parent_variables) before the change
+    "parent_variable_missing",  # variable is a parent variable but absent from the parent; treated as empty
     "overwrites_local",        # set/reset replaced a value set earlier in this trace
     "overwrites_inherited",    # set/reset replaced a parent value (parent discarded)
     "unset_local",             # unset removed a value set earlier in this trace

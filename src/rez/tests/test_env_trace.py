@@ -157,6 +157,22 @@ class TestContextTrace(TestBase, TempdirMixin):
             "    env.MYPATH.prepend('{root}/bar')\n"
             "    env.EMPTY = ''\n"
         ))
+        write("thisa", "1.0", (
+            "def pre_commands():\n"
+            "    env.THIS_PRE.append(this.name + '-pre-' + this.root)\n"
+            "def commands():\n"
+            "    env.THIS_CMD.append(this.name + '-' + str(this.version) + '@' + this.root)\n"
+            "def post_commands():\n"
+            "    env.THIS_POST.append(this.name + '-post')\n"
+        ))
+        write("thisb", "2.0", (
+            "def pre_commands():\n"
+            "    env.THIS_PRE.append(this.name + '-pre')\n"
+            "def commands():\n"
+            "    env.THIS_CMD.append(this.name + '-' + str(this.version))\n"
+            "def post_commands():\n"
+            "    env.THIS_POST.append(this.name + '-post-' + this.root)\n"
+        ))
 
         cls.settings = dict(
             packages_path=[cls.packages_path],
@@ -241,6 +257,41 @@ class TestContextTrace(TestBase, TempdirMixin):
         self.assertEqual(first.before, {"state": "inherited", "value": "parent"})
         # no unrelated parent variables leak into the trace
         self.assertFalse([e for e in events if e.variable == "OTHER"])
+
+    def test_this_binding_across_phases(self):
+        context = ResolvedContext(["thisa", "thisb"],
+                                  package_paths=[self.packages_path])
+        env = context.get_environ(parent_environ={})
+        sep = os.pathsep
+        self.assertEqual(env["THIS_CMD"].split(sep)[0].split("@")[0], "thisa-1.0")
+        self.assertIn("thisa-1.0@", env["THIS_CMD"])
+        self.assertIn("thisb-2.0", env["THIS_CMD"])
+        self.assertIn("thisa-pre-", env["THIS_PRE"])
+        self.assertIn("thisb-pre", env["THIS_PRE"])
+        self.assertIn("thisa-post", env["THIS_POST"])
+        self.assertIn("thisb-post-", env["THIS_POST"])
+
+        trace = context.get_environ_trace(parent_environ={})
+        final = {}
+        for e in trace.events:
+            if e.kind != "env":
+                continue
+            if e.after["state"] == "missing":
+                final.pop(e.variable, None)
+            else:
+                final[e.variable] = e.after["value"]
+        self.assertEqual(final, env)
+
+        # shell generation works and is unaffected by tracing
+        from rez.shells import get_shell_types
+        shells = get_shell_types()
+        if shells:
+            shell = "bash" if "bash" in shells else shells[0]
+            code = context.get_shell_code(shell=shell)
+            self.assertIn("THIS_CMD", code)
+            self.assertIn("thisa-1.0@", code)
+            context.get_environ_trace(parent_environ={})
+            self.assertEqual(code, context.get_shell_code(shell=shell))
 
     def test_example_trace_shape(self):
         trace = example_trace()
