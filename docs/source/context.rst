@@ -138,6 +138,18 @@ Routine ``REZ_*`` setup events are hidden from the overview unless
 Opaque ``command()`` and ``source()`` calls are listed as ``[opaque]`` since
 their effect cannot be traced.
 
+The HTML report is a single self-contained file (no external resources) with a
+final **Variables** summary, an **Actions by variable** section and the
+chronological **Timeline**. *Actions by variable* groups the visible writes of
+each variable (set, reset, prepend, append, unset, with the requested and
+effective operation, phase, package or rez origin, and the value written) in
+sequence order, in collapsible alphabetical groups with a quick search; each
+sequence number links to the full timeline event. Variables that end unset are
+flagged, and opaque ``command()``/``source()`` calls stay on the timeline only.
+The section is built from the same filtered and redacted report data as the
+rest of the output. Without JavaScript all sections remain readable; only
+searching and expand/collapse need it.
+
 Values of variables whose names match ``*TOKEN*``, ``*SECRET*``, ``*PASSWORD*``,
 ``*PASSWD*``, ``*KEY*``, ``*CREDENTIAL*`` or ``*AUTH*`` (plus any ``--redact``
 patterns) are replaced with ``<redacted>`` in all output formats. Redaction is

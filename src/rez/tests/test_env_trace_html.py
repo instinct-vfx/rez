@@ -67,7 +67,7 @@ class TestEnvTraceHtml(unittest.TestCase):
         out = render_html(_report([_event(0)]))
         self.assertNotRegex(out, r"https?://")
         self.assertNotRegex(out, r"(?i)\ssrc\s*=")
-        self.assertNotRegex(out, r"(?i)\shref\s*=")
+        self.assertNotRegex(out, r'(?i)\shref\s*=\s*(?!"#)')
         self.assertNotRegex(out, r"(?i)@import|url\(")
         self.assertIn("default-src 'none'", out)
 
@@ -159,9 +159,53 @@ class TestEnvTraceHtml(unittest.TestCase):
         self.assertNotIn(secret, out)
         self.assertIn("&lt;redacted&gt;", out)
         self.assertNotIn("application/json", out)
-        self.assertNotRegex(out, r"data-(?!filterable)")
+        self.assertNotRegex(out, r"data-(?!filterable|search)")
         self.assertNotIn("<!--", out)
         self.assertNotIn("hidden", out.replace("hidden-by-filter", ""))
+
+    def test_actions_by_variable(self):
+        evs = [
+            _event(0, variable="PATH", requested_op="prependenv",
+                   effective_op="set", reason="first_reference_set",
+                   operand={"formatted": "{root}/bin", "expanded": "/a/bin"}),
+            _event(1, variable="Alpha"),
+            _event(2, variable="PATH", requested_op="appendenv",
+                   effective_op="append", phase="post_commands",
+                   operand={"formatted": "/b", "expanded": "/b"}),
+            {"seq": 3, "kind": "marker", "origin": "package_commands",
+             "phase": "commands", "package": None, "requested_op": "command",
+             "operand": {"formatted": "echo hi", "expanded": "echo hi"},
+             "variable": None, "effective_op": None, "reason": None,
+             "separator": None, "before": None, "after": None,
+             "redacted": False},
+            _event(4, variable="PATH", requested_op="unsetenv",
+                   effective_op="unset", operand=None, after=_st("missing")),
+            _event(5, variable="<b>X</b>"),
+        ]
+        out = render_html(_report(evs, variables=[
+            {"name": "PATH", "separator": ":", "event_count": 3,
+             "final": _st("missing")}]))
+        static = re.sub(r"<script>.*?</script>", "", out, flags=re.S)
+        section = static.split('id="by-variable"')[1].split("<h2>Timeline")[0]
+        self.assertIn("ENDS UNSET", section)
+        self.assertIn("prependenv", section)
+        self.assertIn("(unset)", section)
+        self.assertIn("{root}/bin", section)
+        self.assertNotIn("echo hi", section)  # markers stay on the timeline
+        self.assertNotIn("<b>X</b>", section)
+        # every variable event appears exactly once, in sequence order
+        links = re.findall(r'<td><a href="#e(\d+)">', section)
+        self.assertEqual(sorted(links), ["0", "1", "2", "4", "5"])
+        path_block = section.split('id="var-')[2 + 0]  # PATH is 2nd (Alpha, PATH, <b>)
+        self.assertEqual(re.findall(r'href="#e(\d+)"', path_block)[:3],
+                         ["0", "2", "4"])
+        for seq in links:
+            self.assertIn('id="e%s"' % seq, static)
+        # variable summary links into the grouped section
+        self.assertRegex(static, r'<td><a href="#var-\d+"><code>PATH</code>')
+        self.assertIn('id="grp-A"', section)
+        self.assertIn('id="grp-P"', section)
+        self.assertIn('id="grp-other"', section)
 
     def test_empty_reports(self):
         for rep in ({}, _report(), None):

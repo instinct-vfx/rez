@@ -74,6 +74,12 @@ table{border-collapse:collapse;width:100%}
 th,td{border:1px solid var(--line);padding:.3rem .5rem;text-align:left;
 vertical-align:top;overflow-wrap:anywhere}
 .hidden-by-filter{display:none!important}
+.letters a{margin:0 .35rem 0 .1rem}
+details.vgroup{margin:.5rem 0}details.vgroup>summary{cursor:pointer;font-size:1.05rem;
+padding:.2rem 0}
+details.vvar{border:1px solid var(--line);border-radius:6px;margin:.3rem 0;
+padding:.2rem .6rem;background:var(--bg)}
+table.acts{margin:.4rem 0;font-size:.92em}
 @media print{body{max-width:none;color:#000;background:#fff}.tools{display:none}
 li.ev,li.gap,li.opaque,tr{break-inside:avoid}
 details>*:not(summary){display:block}}
@@ -94,6 +100,19 @@ function(d){d.open=o;});}
 document.getElementById('expand').addEventListener('click',function(){all(true);});
 document.getElementById('collapse').addEventListener('click',function(){all(false);});
 window.addEventListener('beforeprint',function(){all(true);});
+var vq=document.getElementById('vfilter');
+var vvars=[].slice.call(document.querySelectorAll('details.vvar'));
+var vgroups=[].slice.call(document.querySelectorAll('details.vgroup'));
+vq.addEventListener('input',function(){var t=vq.value.toLowerCase().trim();
+vvars.forEach(function(v){var hit=t===''||v.getAttribute('data-search').indexOf(t)>=0;
+v.classList.toggle('hidden-by-filter',!hit);if(t!==''&&hit){v.open=true;}});
+vgroups.forEach(function(g){var any=g.querySelector('details.vvar:not(.hidden-by-filter)');
+g.classList.toggle('hidden-by-filter',!any);});});
+function vall(o){vvars.forEach(function(d){d.open=o;});}
+document.getElementById('vexpand').addEventListener('click',function(){vall(true);});
+document.getElementById('vcollapse').addEventListener('click',function(){vall(false);});
+window.addEventListener('hashchange',function(){var h=document.getElementById(location.hash.slice(1));
+while(h){if(h.tagName==='DETAILS'){h.open=true;}h=h.parentElement;}});
 })();
 """
 
@@ -340,18 +359,123 @@ def _render_header(report):
             ('<ul>%s</ul>' % notes) if notes else "", counts, phase_txt))
 
 
-def _render_variables(report):
+def _var_groups(report):
+    """Visible env events grouped by variable, alphabetical, in sequence order."""
+    by_var = {}
+    for ev in report.get("events") or []:
+        if ev.get("kind") == "marker" or not ev.get("variable"):
+            continue
+        by_var.setdefault(ev["variable"], []).append(ev)
+    for evs in by_var.values():
+        evs.sort(key=lambda e: e.get("seq") if isinstance(e.get("seq"), int) else 0)
+    names = sorted(by_var, key=lambda n: (n.lower(), n))
+    return names, by_var
+
+
+def _letter(name):
+    c = name[:1].upper()
+    return c if c.isalpha() and c.isascii() else "#"
+
+
+def _var_ids(names):
+    return dict((n, "var-%d" % i) for i, n in enumerate(names))
+
+
+def _action_value(ev):
+    eff = ev.get("effective_op")
+    operand = ev.get("operand")
+    if eff == "unset" or operand is None:
+        return '<span class="empty">(unset)</span>'
+    exp, fmt = operand.get("expanded"), operand.get("formatted")
+    if exp == "":
+        out = '<span class="empty">(empty string)</span>'
+    else:
+        out = '<code>%s</code>' % _e(exp)
+    if fmt is not None and fmt != exp:
+        out += ' <span class="ops">from <code>%s</code></span>' % _e(fmt)
+    return out
+
+
+def _render_actions(report, ids, names, by_var):
+    if not names:
+        return '<p class="empty">No variable actions to show.</p>'
+    finals = dict((v.get("name"), v.get("final") or {})
+                  for v in report.get("variables") or [])
+    groups = {}
+    for n in names:
+        groups.setdefault(_letter(n), []).append(n)
+    letters = sorted(groups, key=lambda c: (c == "#", c))
+    index = " ".join('<a href="#grp-%s">%s</a>(%d)' % (
+        "other" if c == "#" else c, _e(c), len(groups[c])) for c in letters)
+    out = ['<p class="letters">Jump to: %s</p>' % index]
+    for c in letters:
+        out.append('<details class="vgroup" id="grp-%s" open><summary>'
+                   '<strong>%s</strong> &mdash; %d variable(s)</summary>' % (
+                       "other" if c == "#" else _e(c), _e(c), len(groups[c])))
+        for n in groups[c]:
+            evs = by_var[n]
+            seen = {}
+            for ev in evs:
+                eff = ev.get("effective_op") or ev.get("requested_op")
+                seen[eff] = seen.get(eff, 0) + 1
+            counts = ", ".join("%s&times;%d" % (_e(k), v) for k, v in seen.items())
+            final = finals.get(n) or {}
+            ends = ""
+            if final.get("state") == "missing":
+                ends = _badge("ENDS UNSET", "bad")
+            elif final.get("state") == "empty":
+                ends = _badge("ENDS EMPTY", "neutral")
+            pkgs = " ".join(sorted(set(
+                _package_label(e.get("package")) for e in evs
+                if e.get("package"))))
+            out.append(
+                '<details class="vvar" id="%s" data-search="%s">'
+                '<summary><span class="var">%s</span> %s '
+                '<span class="ops">%d action(s): %s</span></summary>'
+                '<table class="acts"><thead><tr><th>Seq</th><th>Phase</th>'
+                '<th>Package / origin</th><th>Operation</th>'
+                '<th>Value written</th></tr></thead><tbody>' % (
+                    ids[n], _e((n + " " + pkgs).lower()), _e(n), ends,
+                    len(evs), counts))
+            for ev in evs:
+                req, eff = ev.get("requested_op"), ev.get("effective_op")
+                op = _e(req)
+                if eff and eff != req:
+                    op += " &rarr; <strong>%s</strong>" % _e(eff)
+                badges = "".join(_badge(t, c) for t, c in _event_badges(ev)
+                                 if t in ("UNSET", "RESET", "OVERWRITE",
+                                          "PARENT DISCARDED"))
+                pkg = _package_label(ev.get("package"))
+                origin = _ORIGIN_LABELS.get(ev.get("origin"), ev.get("origin"))
+                out.append(
+                    '<tr><td><a href="#e%s">#%s</a></td><td>%s</td>'
+                    '<td>%s<span class="ops">[%s]</span></td>'
+                    '<td>%s %s</td><td>%s</td></tr>' % (
+                        _e(ev.get("seq")), _e(ev.get("seq")),
+                        _e(ev.get("phase")),
+                        ('<span class="pkg">%s</span> ' % _e(pkg)) if pkg else "",
+                        _e(origin), op, badges, _action_value(ev)))
+            out.append('</tbody></table></details>')
+        out.append('</details>')
+    return "".join(out)
+
+
+def _render_variables(report, ids=None):
     variables = report.get("variables") or []
     if not variables:
         return '<p class="empty">No variables.</p>'
+    ids = ids or {}
     rows = []
     for v in variables:
         sep = v.get("separator")
         final = v.get("final") or {}
+        name = v.get("name")
+        label = ('<a href="#%s"><code>%s</code></a>' % (ids[name], _e(name))
+                 if name in ids else '<code>%s</code>' % _e(name))
         rows.append(
-            '<tr><td><code>%s</code></td><td><code>%s</code></td><td>%s</td>'
+            '<tr><td>%s</td><td><code>%s</code></td><td>%s</td>'
             '<td>%s %s</td></tr>' % (
-                _e(v.get("name")),
+                label,
                 _e(repr(sep)) if sep is not None else "n/a",
                 _e(v.get("event_count")),
                 _badge((final.get("state") or "unknown").upper(), "neutral"),
@@ -369,6 +493,8 @@ def render_html(report):
     meta = report.get("meta") or {}
     title = meta.get("title") or "Environment trace"
     timeline = _timeline(report)
+    names, by_var = _var_groups(report)
+    ids = _var_ids(names)
     if timeline:
         tl = '<ol class="timeline">%s</ol>' % "".join(timeline)
     else:
@@ -383,6 +509,16 @@ def render_html(report):
         '<title>%s</title><style>%s</style></head><body>\n'
         '%s\n'
         '<h2>Variables</h2>%s\n'
+        '<h2 id="by-variable">Actions by variable</h2>'
+        '<p class="ops">Every visible write per variable, in sequence order. '
+        'Sequence numbers link to the full timeline event. Opaque '
+        'command()/source() markers appear on the timeline only.</p>'
+        '<div class="tools"><input type="search" id="vfilter" '
+        'placeholder="Filter variables by name or package" '
+        'aria-label="Filter variables by name or package">'
+        '<button type="button" id="vexpand">Expand all variables</button>'
+        '<button type="button" id="vcollapse">Collapse all variables</button>'
+        '</div>\n%s\n'
         '<h2>Timeline</h2>'
         '<div class="tools"><input type="search" id="filter" '
         'placeholder="Filter by package or variable" '
@@ -391,4 +527,5 @@ def render_html(report):
         '<button type="button" id="collapse">Collapse all</button></div>\n'
         '%s\n<script>%s</script></body></html>\n' % (
             _CSP, _e(title), _CSS, _render_header(report),
-            _render_variables(report), tl, _JS))
+            _render_variables(report, ids),
+            _render_actions(report, ids, names, by_var), tl, _JS))
