@@ -109,3 +109,35 @@ example, without actually being within it:
    eek-2.6   /packages/inhouse/eek/2.6
    foo-1.2   /packages/inhouse/foo/1.2
    bah-4     /packages/inhouse/bah/4
+
+Tracing environment variables
+-----------------------------
+
+``rez-context --trace-env`` reports which package changed which environment
+variable, and when (phase, package variant, requested vs. effective operation,
+and the resulting value). For example:
+
+.. code-block:: console
+
+   $ rez-context --trace-env test.rxt                         # overview
+   $ rez-context --trace-env --var PYTHONPATH test.rxt        # one variable, in detail
+   $ rez-context --trace-env --package foo --no-env test.rxt  # one package, empty parent env
+   $ rez-context --trace-env --trace-format html -o trace.html test.rxt
+
+Options: ``--var NAME`` (repeatable), ``--package PKG`` (package name or variant,
+eg ``foo`` or ``foo-1.0``), ``--trace-format text|json|html`` (``--format`` also
+accepts these together with ``--trace-env``), ``-o/--output FILE``,
+``--redact PATTERN`` (repeatable) and ``--show-setup``.
+
+The report is a re-interpretation of the context (the same one used to compute
+its environ), not a capture of the shell it was originally created in; use
+``--no-env`` to interpret it in an empty parent environment. Event numbers are
+stable, so filtered output leaves visible gaps (``... N events omitted ...``).
+Routine ``REZ_*`` setup events are hidden from the overview unless
+``--show-setup`` is given, but all of them are shown for a requested variable.
+Opaque ``command()`` and ``source()`` calls are listed as ``[opaque]`` since
+their effect cannot be traced.
+
+Values of variables whose names match ``*TOKEN*``, ``*SECRET*``, ``*PASSWORD*``,
+``*PASSWD*``, ``*KEY*``, ``*CREDENTIAL*`` or ``*AUTH*`` (plus any ``--redact``
+patterns) are replaced with ``<redacted>`` in all output formats.
