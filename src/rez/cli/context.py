@@ -80,10 +80,11 @@ def setup_parser(parser, completions=False):
         "-i", "--interpret", action="store_true",
         help="interpret the context and print the resulting code")
     parser.add_argument(
-        "-f", "--format", type=str, choices=formats, default=system.shell,
+        "-f", "--format", type=str, choices=formats, default=None,
         help="print interpreted output in the given format. Ignored if "
-        "--interpret is not present (default: %(default)s). If one of "
-        "table, dict or json, the environ dict is printed.")
+        "--interpret is not present (default: the system shell). If one of "
+        "table, dict or json, the environ dict is printed. "
+        "With --trace-env: text (default), json or html.")
     parser.add_argument(
         "-s", "--style", type=str, default="file", choices=output_styles,
         help="Set code output style. Ignored if --interpret is not present "

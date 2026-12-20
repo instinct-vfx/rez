@@ -197,14 +197,14 @@ class EnvTraceObserver(object):
     def end(self, action, manager, key, formatted=None, expanded=None):
         """Record the change Rex just made to `key` (`action` is its Rex
         action class, eg `Prependenv`)."""
-        requested = action.__name__.lower()
+        requested = action.name
         before = self._before
         was = before["state"]
         effective = _EFFECTIVE[requested]
         reason = None
 
         if requested in ("prependenv", "appendenv"):
-            if type(manager.actions[-1]).__name__ == "Setenv":
+            if manager.actions[-1].name == "setenv":
                 # first reference: Rex turned it into a set
                 effective = "set"
                 reason = ("parent_discarded" if was == "inherited"

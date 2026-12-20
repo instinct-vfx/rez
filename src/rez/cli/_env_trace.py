@@ -43,16 +43,27 @@ def add_trace_arguments(parser):
 
 
 def check_format(opts, parser):
-    """Without --trace-env, text/html are not valid --format choices."""
-    if not opts.trace_env and opts.format in ("text", "html"):
+    """Resolve the omitted --format, and reject formats invalid for the mode.
+
+    Omitted means text for a trace, the system shell for normal output. An
+    explicit --format (even the system shell name) must be valid for the mode.
+    """
+    if opts.trace_env:
+        if opts.format is not None and opts.format not in TRACE_FORMATS:
+            parser.error(
+                "argument -f/--format: with --trace-env, invalid choice: %r "
+                "(choose from %s)" % (opts.format, ", ".join(TRACE_FORMATS)))
+    elif opts.format is None:
+        from rez.system import system
+        opts.format = system.shell
+    elif opts.format in ("text", "html"):
         parser.error("argument -f/--format: invalid choice: %r" % opts.format)
 
 
 def run_trace(opts, rc, rxt_file, parent_env):
     from rez.utils.env_trace_report import build_report, format_text, format_json
 
-    # --format defaults to the system shell, which here means "not given"
-    fmt = opts.trace_format or (opts.format if opts.format in TRACE_FORMATS else "text")
+    fmt = opts.trace_format or opts.format or "text"
 
     trace = rc.get_environ_trace(parent_environ=parent_env)
     context_file = None if rxt_file == '-' else rxt_file

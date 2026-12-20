@@ -87,6 +87,28 @@ class TestEnvTraceCli(TestBase, TempdirMixin):
         self.assertEqual(code, 2)
         self.assertEqual(out, "")
 
+    def test_trace_rejects_non_trace_formats(self):
+        from rez.system import system
+        path = os.path.join(self.root, "never.txt")
+        for fmt in ("table", "dict", "cmd", system.shell):
+            code, out = self._run("--trace-env", "--no-env", "-f", fmt, "-o", path)
+            self.assertEqual(code, 2, fmt)
+            self.assertEqual(out, "")
+            self.assertFalse(os.path.exists(path))
+
+    def test_trace_format_alias_still_works_with_format_absent(self):
+        code, out = self._run("--trace-env", "--no-env", "--trace-format", "json")
+        self.assertEqual(code, 0)
+        json.loads(out)
+
+    def test_interpret_default_is_system_shell(self):
+        from rez.system import system
+        code, out = self._run("--interpret", "--no-env")
+        code2, out2 = self._run("--interpret", "--no-env", "-f", system.shell)
+        self.assertEqual((code, code2), (0, 0))
+        self.assertEqual(out, out2)
+        self.assertIn("OH_HAI_WORLD", out)
+
     def test_interpret_json_unchanged(self):
         code, out = self._run("--interpret", "-f", "json", "--no-env")
         self.assertEqual(code, 0)
