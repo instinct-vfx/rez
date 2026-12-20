@@ -153,8 +153,12 @@ class EnvTrace(object):
 class EnvTraceObserver(object):
     """Collects events for one Rex execution.
 
-    The ``ActionManager`` calls ``record_env`` / ``record_marker``; the context
-    interpretation sets the attribution with ``set_origin``.
+    ``ActionManager`` calls ``begin`` / ``end`` around each variable change and
+    ``record_marker`` for ``source()`` / ``command()``; the context
+    interpretation sets the attribution with ``set_origin``. The effective
+    operation and reasons are derived from what Rex actually did (the action
+    it appended and the resulting environ), not from a second implementation of
+    its algorithm.
     """
 
     def __init__(self, parent_environment="current"):
@@ -162,11 +166,67 @@ class EnvTraceObserver(object):
         self._origin = "unknown"
         self._phase = None
         self._package = None
+        self._before = None
 
     def set_origin(self, origin, phase, package=None):
+        """Attribute subsequent events. `package` is a dict or a resolved
+        package variant (its identity is extracted here, only when tracing)."""
+        if package is not None and not isinstance(package, dict):
+            package = {"name": package.name,
+                       "variant": package.qualified_name,
+                       "variant_index": getattr(package, "index", None),
+                       "uri": package.uri}
         self._origin = origin
         self._phase = phase
         self._package = package
+
+    @staticmethod
+    def _state(manager, key):
+        environ = manager.environ
+        if key in environ:
+            value = environ[key]
+            return state_dict("empty" if value == "" else "local", value)
+        if key in manager.parent_environ:
+            return state_dict("inherited", manager.parent_environ[key])
+        return state_dict("missing")
+
+    def begin(self, manager, key):
+        """Snapshot `key` just before Rex changes it."""
+        self._before = self._state(manager, key)
+
+    def end(self, action, manager, key, formatted=None, expanded=None):
+        """Record the change Rex just made to `key` (`action` is its Rex
+        action class, eg `Prependenv`)."""
+        requested = action.__name__.lower()
+        before = self._before
+        was = before["state"]
+        effective = _EFFECTIVE[requested]
+        reason = None
+
+        if requested in ("prependenv", "appendenv"):
+            if type(manager.actions[-1]).__name__ == "Setenv":
+                # first reference: Rex turned it into a set
+                effective = "set"
+                reason = ("parent_discarded" if was == "inherited"
+                          else "first_reference_set")
+            elif was == "inherited":
+                reason = "parent_inherited"
+            elif was == "missing":
+                reason = "parent_variable_missing"
+        elif effective in ("set", "reset"):
+            reason = {"local": "overwrites_local", "empty": "overwrites_local",
+                      "inherited": "overwrites_inherited"}.get(was)
+        else:
+            reason = {"local": "unset_local", "empty": "unset_local",
+                      "inherited": "unset_inherited",
+                      "missing": "unset_missing"}[was]
+
+        # the output environ never holds parent values
+        after = (self._state(manager, key) if key in manager.environ
+                 else state_dict("missing"))
+        self.record_env(requested, key, formatted, expanded,
+                        manager._env_sep(key), before, after,
+                        effective_op=effective, reason=reason)
 
     def _next(self, **kwargs):
         event = EnvTraceEvent(seq=len(self.trace.events), origin=self._origin,
