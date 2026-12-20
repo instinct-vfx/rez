@@ -26,7 +26,6 @@ from rez.rex import OutputStyle  # noqa
 
 
 def setup_parser(parser, completions=False):
-    from rez.system import system
     from rez.shells import get_shell_types
     from rez.cli._env_trace import TRACE_FORMATS, add_trace_arguments
 
